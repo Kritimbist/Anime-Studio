@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
+from studio_engine.db_pools import create_studio_pools
+from studio_engine.fal_webhook import FalJwksCache, verify_fal_webhook_headers
 from studio_engine.storage.store import S3AssetClient
 
 logger = logging.getLogger("studio.api")
@@ -27,8 +32,7 @@ S3_PRESIGN_TTL = int(os.getenv("S3_PRESIGN_TTL_SEC", "3600"))
 CORS_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()
 ]
-
-# Conservative upper-bound 1080p conversion rate matching kling_provider.py
+FAL_USER_ID = os.getenv("FAL_USER_ID", "").strip() or None
 FINAL_1080P_RATE_USD_PER_SEC = float(os.getenv("FINAL_1080P_RATE_USD_PER_SEC", "0.246"))
 
 GATE_ALLOWED_DECISIONS: dict[str, set[str]] = {
@@ -40,7 +44,43 @@ STATUS_TO_GATE: dict[str, str] = {
     "draft_review": "draft_human_gate",
 }
 
-app = FastAPI(title="Agentic Anime Studio — Director Review API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    from studio_engine.graph.studio_graph import build_cut_graph
+
+    pools = create_studio_pools(
+        studio_db_uri=STUDIO_DB_URI,
+        langgraph_db_uri=LANGGRAPH_DB_URI,
+        studio_max=8,
+        lg_max=6,
+    )
+    checkpointer = PostgresSaver(pools.langgraph_pool)
+    checkpointer.setup()
+
+    noop = lambda *_args, **_kwargs: None  # noqa: E731
+    app.state.pools = pools
+    app.state.ro_graph = build_cut_graph(noop, noop, noop, noop).compile(checkpointer=checkpointer)
+    app.state.store = S3AssetClient(
+        bucket=os.environ["S3_BUCKET"],
+        endpoint_url=os.environ["S3_ENDPOINT_URL"],
+        access_key=os.environ["S3_ACCESS_KEY"],
+        secret_key=os.environ["S3_SECRET_KEY"],
+        region=os.getenv("S3_REGION", "us-east-1"),
+        public_endpoint_url=os.getenv("S3_PUBLIC_ENDPOINT_URL") or "http://localhost:9000",
+    )
+    app.state.fal_jwks = FalJwksCache()
+    logger.info("API pools and compiled read-only LangGraph cache initialized.")
+    try:
+        yield
+    finally:
+        pools.close()
+        logger.info("API database pools closed.")
+
+
+app = FastAPI(title="Agentic Anime Studio — Director Review API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -50,42 +90,18 @@ app.add_middleware(
 )
 
 
-def _get_store() -> S3AssetClient:
-    # Browser fetches media from host-reachable URL (e.g., http://localhost:9000),
-    # while internal container operations use S3_ENDPOINT_URL (e.g., http://minio:9000).
-    public_url = os.getenv("S3_PUBLIC_ENDPOINT_URL") or "http://localhost:9000"
-    return S3AssetClient(
-        bucket=os.environ["S3_BUCKET"],
-        endpoint_url=os.environ["S3_ENDPOINT_URL"],
-        access_key=os.environ["S3_ACCESS_KEY"],
-        secret_key=os.environ["S3_SECRET_KEY"],
-        region=os.getenv("S3_REGION", "us-east-1"),
-        public_endpoint_url=public_url,
-    )
-
-
 def _presign_optional(store: S3AssetClient, s3_key: str | None) -> str | None:
     return store.presign_get_url(s3_key, S3_PRESIGN_TTL) if s3_key else None
 
 
-def _read_pending_interrupt(thread_id: str) -> dict[str, Any] | None:
-    """
-    Reads live LangGraph interrupt metadata without executing any graph nodes.
-    Falls back to None if checkpoint tables are not yet initialized.
-    """
-    from langgraph.checkpoint.postgres import PostgresSaver
-
-    from studio_engine.graph.studio_graph import build_cut_graph
-
-    noop = lambda *_args, **_kwargs: None  # noqa: E731
+def _read_pending_interrupt(ro_graph: Any, thread_id: str) -> dict[str, Any] | None:
+    """Reads live LangGraph interrupt metadata using the cached read-only compiled graph."""
     try:
-        with PostgresSaver.from_conn_string(LANGGRAPH_DB_URI) as checkpointer:
-            graph = build_cut_graph(noop, noop, noop, noop).compile(checkpointer=checkpointer)
-            snap = graph.get_state({"configurable": {"thread_id": thread_id}})
-            for task in snap.tasks or ():
-                for intr in getattr(task, "interrupts", None) or ():
-                    if isinstance(intr.value, dict):
-                        return intr.value
+        snap = ro_graph.get_state({"configurable": {"thread_id": thread_id}})
+        for task in snap.tasks or ():
+            for intr in getattr(task, "interrupts", None) or ():
+                if isinstance(intr.value, dict):
+                    return intr.value
     except Exception as exc:
         logger.warning("Could not read LangGraph interrupt for %s: %s", thread_id, exc)
     return None
@@ -100,9 +116,6 @@ def _compute_hours_left(expires_at: datetime | None) -> float | None:
     return round(delta_h, 1)
 
 
-# ---------------------------------------------------------------------
-# Request / Response Models
-# ---------------------------------------------------------------------
 class ResumeCutRequest(BaseModel):
     expected_gate: Literal["keyframe_gate", "draft_human_gate"]
     decision: Literal["approve", "retry_video", "regen_keyframe", "route_kling_4_0", "abort"]
@@ -110,26 +123,20 @@ class ResumeCutRequest(BaseModel):
     reviewer_id: str = Field(min_length=1, max_length=80)
 
 
-# ---------------------------------------------------------------------
-# Endpoints
-# ---------------------------------------------------------------------
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    import psycopg
-
-    with psycopg.connect(STUDIO_DB_URI) as conn:
+def health(request: Request) -> dict[str, str]:
+    with request.app.state.pools.studio_pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
     return {"status": "ok"}
 
 
 @app.get("/api/projects")
-def list_projects() -> list[dict[str, Any]]:
-    import psycopg
+def list_projects(request: Request) -> list[dict[str, Any]]:
     from psycopg.rows import dict_row
 
-    with psycopg.connect(STUDIO_DB_URI, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
+    with request.app.state.pools.studio_pool.connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 SELECT
@@ -146,12 +153,11 @@ def list_projects() -> list[dict[str, Any]]:
 
 
 @app.get("/api/projects/{project_slug}/episodes")
-def list_episodes(project_slug: str) -> list[dict[str, Any]]:
-    import psycopg
+def list_episodes(project_slug: str, request: Request) -> list[dict[str, Any]]:
     from psycopg.rows import dict_row
 
-    with psycopg.connect(STUDIO_DB_URI, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
+    with request.app.state.pools.studio_pool.connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 SELECT
@@ -185,13 +191,13 @@ def list_episodes(project_slug: str) -> list[dict[str, Any]]:
 @app.get("/api/episodes/{episode_id}/cuts")
 def list_episode_cuts(
     episode_id: str,
+    request: Request,
     status_filter: str | None = Query(default=None, alias="status"),
 ) -> list[dict[str, Any]]:
-    import psycopg
     from psycopg.rows import dict_row
 
-    with psycopg.connect(STUDIO_DB_URI, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
+    with request.app.state.pools.studio_pool.connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 WITH RECURSIVE cut_lanes AS (
@@ -268,13 +274,12 @@ def list_episode_cuts(
 
 
 @app.get("/api/cuts/{cut_id}")
-def get_cut_detail(cut_id: str) -> dict[str, Any]:
-    import psycopg
+def get_cut_detail(cut_id: str, request: Request) -> dict[str, Any]:
     from psycopg.rows import dict_row
 
-    store = _get_store()
-    with psycopg.connect(STUDIO_DB_URI, row_factory=dict_row) as conn:
-        with conn.cursor() as cur:
+    store = request.app.state.store
+    with request.app.state.pools.studio_pool.connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 SELECT
@@ -342,7 +347,12 @@ def get_cut_detail(cut_id: str) -> dict[str, Any]:
     spec = cut["shot_spec_json"] or {}
     duration_sec = float(spec.get("duration_sec", 0))
     latest_critic = next((r for r in reviews if r["gate"] == "draft_critic"), None)
-    interrupt_payload = _read_pending_interrupt(cut["langgraph_thread_id"])
+    # Skip checkpoint lookup unless the cut is paused at a human gate
+    interrupt_payload = (
+        _read_pending_interrupt(request.app.state.ro_graph, cut["langgraph_thread_id"])
+        if cut["status"] in STATUS_TO_GATE
+        else None
+    )
     expected_gate = (
         interrupt_payload.get("gate")
         if interrupt_payload and interrupt_payload.get("gate") in GATE_ALLOWED_DECISIONS
@@ -390,8 +400,7 @@ def get_cut_detail(cut_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/cuts/{cut_id}/resume", status_code=status.HTTP_202_ACCEPTED)
-def resume_cut_gate(cut_id: str, body: ResumeCutRequest) -> dict[str, Any]:
-    import psycopg
+def resume_cut_gate(cut_id: str, body: ResumeCutRequest, request: Request) -> dict[str, Any]:
     from psycopg.errors import UniqueViolation
     from psycopg.rows import dict_row
 
@@ -402,9 +411,9 @@ def resume_cut_gate(cut_id: str, body: ResumeCutRequest) -> dict[str, Any]:
             detail=f"Decision {body.decision!r} is not allowed at {body.expected_gate!r}.",
         )
 
-    with psycopg.connect(STUDIO_DB_URI, row_factory=dict_row) as conn:
+    with request.app.state.pools.studio_pool.connection() as conn:
         with conn.transaction():
-            with conn.cursor() as cur:
+            with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
                     "SELECT id, project_id, status FROM studio.cuts WHERE id = %s FOR UPDATE",
                     (cut_id,),
@@ -446,3 +455,55 @@ def resume_cut_gate(cut_id: str, body: ResumeCutRequest) -> dict[str, Any]:
 
     return {"command_id": cmd["id"], "status": cmd["status"], "created_at": cmd["created_at"]}
 
+
+@app.post("/api/webhooks/fal")
+async def receive_fal_webhook(request: Request) -> dict[str, bool]:
+    # Must read exact raw bytes BEFORE JSON parsing for Ed25519 verification
+    raw_body = await request.body()
+    is_valid, reason = await run_in_threadpool(
+        verify_fal_webhook_headers,
+        request.headers,
+        raw_body,
+        request.app.state.fal_jwks,
+        expected_user_id=FAL_USER_ID,
+    )
+    if not is_valid:
+        logger.warning("Rejected fal.ai webhook: %s", reason)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=reason)
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Malformed webhook JSON.") from exc
+
+    remote_request_id = event.get("request_id") or request.headers.get("x-fal-webhook-request-id")
+    gateway_status = str(event.get("status", "ERROR")).upper()
+    payload = event.get("payload")
+    error_msg = event.get("error") or event.get("payload_error")
+
+    if not remote_request_id:
+        raise HTTPException(status_code=400, detail="Missing request_id in webhook.")
+
+    def _enqueue() -> None:
+        from psycopg.types.json import Jsonb
+
+        with request.app.state.pools.studio_pool.connection() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO studio.webhook_events
+                          (provider, remote_request_id, gateway_status, payload_json, error_message)
+                        VALUES ('fal', %s, %s, %s, %s)
+                        ON CONFLICT (provider, remote_request_id) DO NOTHING
+                        """,
+                        (
+                            str(remote_request_id),
+                            gateway_status,
+                            Jsonb(payload) if payload is not None else None,
+                            str(error_msg)[:1000] if error_msg else None,
+                        ),
+                    )
+
+    await run_in_threadpool(_enqueue)
+    return {"accepted": True}

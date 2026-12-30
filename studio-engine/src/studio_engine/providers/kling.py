@@ -5,9 +5,11 @@ import hashlib
 import logging
 import os
 import random
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
 import httpx
@@ -117,6 +119,8 @@ class ProviderConfig:
     prompt_char_cap: int = THIRD_PARTY_PROMPT_CHAR_CAP
     draft_ttl_days: int = 14
     cost_overrides: dict[tuple[str, str], float] = field(default_factory=dict)
+    webhook_url: str = ""                     # final HTTPS URL (no 3xx redirects or private IPs)
+    queue_priority: str = ""                  # optional 'normal' | 'low' (X-Fal-Queue-Priority)
 
     @classmethod
     def from_env(cls) -> ProviderConfig:
@@ -134,12 +138,15 @@ class ProviderConfig:
             presign_ttl_sec=int(os.getenv("S3_PRESIGN_TTL_SEC", "3600")),
             max_poll_seconds=int(os.getenv("KLING_MAX_POLL_SECONDS", "1200")),
             prompt_char_cap=int(os.getenv("KLING_PROMPT_CHAR_CAP", str(THIRD_PARTY_PROMPT_CHAR_CAP))),
+            webhook_url=os.getenv("FAL_WEBHOOK_URL", "").strip(),
+            queue_priority=os.getenv("FAL_QUEUE_PRIORITY", "").strip(),
         )
 
 
 class PresignStoreProtocol(Protocol):
     def presign_get_url(self, s3_key: str, expires_in: int = 3600) -> str: ...
     def upload_bytes(self, data: bytes, s3_key: str, content_type: str) -> str: ...
+    def upload_file(self, src: Path, s3_key: str, content_type: str) -> str: ...
 
 
 # ---------------------------------------------------------------------
@@ -342,11 +349,20 @@ class HttpQueueTransport:
     def submit(self, endpoint_path: str, payload: dict[str, Any], idempotency_key: str) -> dict[str, Any]:
         if not endpoint_path:
             raise ProviderConfigError("Submit endpoint path is empty; configure KLING_*_SUBMIT_PATH.")
+        headers = {"Idempotency-Key": idempotency_key}
+        params: dict[str, str] = {}
+        if self.cfg.backend == "fal":
+            if self.cfg.webhook_url:
+                params["fal_webhook"] = self.cfg.webhook_url
+            if self.cfg.queue_priority in ("normal", "low"):
+                headers["X-Fal-Queue-Priority"] = self.cfg.queue_priority
+
         data = self._request_with_backoff(
             "POST",
             endpoint_path,
             json=payload,
-            headers={"Idempotency-Key": idempotency_key},
+            headers=headers,
+            params=params or None,
         )
         remote_id = data.get("request_id") or data.get("task_id") or data.get("id")
         if not remote_id:
@@ -437,14 +453,73 @@ class KlingVideoProvider:
             return round(rate, 4)
         return round(rate * duration_sec, 4)
 
-    def _download_media(self, output_url: str, *, is_image: bool) -> tuple[bytes, str]:
+    def _stream_media_to_s3(
+        self,
+        output_url: str,
+        *,
+        handle: TaskHandle,
+        is_image: bool,
+    ) -> tuple[str, str, str]:
+        """Streams remote media to disk in 1 MiB chunks, hashes on the fly, and uploads to S3/MinIO."""
+        default_ctype = "image/png" if is_image else "video/mp4"
+        ext = "png" if is_image else "mp4"
+        folder = "keyframes" if is_image else handle.stage
+
         if output_url.startswith("mock://"):
-            return (_TINY_PNG, "image/png") if is_image else (b"MOCK_MP4_PLACEHOLDER", "video/mp4")
-        with httpx.Client(timeout=120.0, follow_redirects=True) as client:
-            resp = client.get(output_url)
-            resp.raise_for_status()
-            ctype = resp.headers.get("content-type", "image/png" if is_image else "video/mp4").split(";")[0]
-            return resp.content, ctype
+            blob = _TINY_PNG if is_image else b"MOCK_MP4_PLACEHOLDER"
+            digest = hashlib.sha256(blob).hexdigest()
+            s3_key = (
+                f"projects/{handle.project_slug}/episodes/{handle.episode_slug}/"
+                f"{folder}/{handle.cut_key}_{handle.stage}_{digest[:12]}.{ext}"
+            )
+            self.store.upload_bytes(blob, s3_key, default_ctype)
+            return s3_key, digest, default_ctype
+
+        timeout = httpx.Timeout(connect=30.0, read=180.0, write=30.0, pool=30.0)
+        with tempfile.TemporaryDirectory(prefix="studio_dl_") as tmp:
+            tmp_file = Path(tmp) / f"payload.{ext}"
+            hasher = hashlib.sha256()
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                with client.stream("GET", output_url) as resp:
+                    resp.raise_for_status()
+                    ctype = resp.headers.get("content-type", default_ctype).split(";")[0].strip()
+                    with tmp_file.open("wb") as fh:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                            if not chunk:
+                                continue
+                            hasher.update(chunk)
+                            fh.write(chunk)
+
+            digest = hasher.hexdigest()
+            s3_key = (
+                f"projects/{handle.project_slug}/episodes/{handle.episode_slug}/"
+                f"{folder}/{handle.cut_key}_{handle.stage}_{digest[:12]}.{ext}"
+            )
+            self.store.upload_file(tmp_file, s3_key, ctype)
+            return s3_key, digest, ctype
+
+    def persist_completed_status(self, handle: TaskHandle, status: dict[str, Any]) -> dict[str, Any]:
+        """Shared ingestion path used by both poll_until_done() and webhook worker ingestion."""
+        output_url = status.get("output_url")
+        if not output_url:
+            raise ProviderTerminalError(f"Task {handle.remote_id} succeeded without an output URL.")
+        s3_key, digest, ctype = self._stream_media_to_s3(
+            output_url, handle=handle, is_image=("image" in handle.model)
+        )
+        draft_id = status.get("draft_id")
+        draft_expires_at = status.get("draft_expires_at")
+        if handle.stage == "draft_480p" and draft_id and not draft_expires_at:
+            draft_expires_at = (
+                datetime.now(timezone.utc) + timedelta(days=self.cfg.draft_ttl_days)
+            ).isoformat()
+        return {
+            "s3_key": s3_key,
+            "sha256_hex": digest,
+            "mime_type": ctype,
+            "draft_id": draft_id,
+            "draft_expires_at": draft_expires_at,
+            "actual_cost_usd": status.get("actual_cost_usd"),
+        }
 
     def _validate_draft_expiry(self, draft_handle: str | None) -> None:
         if not draft_handle:
@@ -701,36 +776,7 @@ class KlingVideoProvider:
             state = status["state"]
 
             if state == "succeeded":
-                output_url = status.get("output_url")
-                if not output_url:
-                    raise ProviderTerminalError(
-                        f"Task {handle.remote_id} succeeded without an output URL."
-                    )
-                blob, ctype = self._download_media(output_url, is_image=is_image)
-                ext = "png" if is_image else "mp4"
-                digest = hashlib.sha256(blob).hexdigest()
-                folder = "keyframes" if is_image else handle.stage
-                s3_key = (
-                    f"projects/{handle.project_slug}/episodes/{handle.episode_slug}/"
-                    f"{folder}/{handle.cut_key}_{handle.stage}_{digest[:12]}.{ext}"
-                )
-                self.store.upload_bytes(blob, s3_key, ctype)
-
-                draft_id = status.get("draft_id")
-                draft_expires_at = status.get("draft_expires_at")
-                if handle.stage == "draft_480p" and draft_id and not draft_expires_at:
-                    draft_expires_at = (
-                        datetime.now(timezone.utc) + timedelta(days=self.cfg.draft_ttl_days)
-                    ).isoformat()
-
-                return {
-                    "s3_key": s3_key,
-                    "sha256_hex": digest,
-                    "mime_type": ctype,
-                    "draft_id": draft_id,
-                    "draft_expires_at": draft_expires_at,
-                    "actual_cost_usd": status.get("actual_cost_usd"),
-                }
+                return self.persist_completed_status(handle, status)
 
             if state in ("failed", "canceled", "expired"):
                 raise ProviderTerminalError(
@@ -845,4 +891,67 @@ def query_expiring_drafts(conn: Any, horizon_hours: int = 48) -> list[dict[str, 
             (horizon_hours,),
         )
         return list(cur.fetchall())
+
+
+def ingest_pending_webhook_events(conn: Any, provider: KlingVideoProvider, repo: Any) -> int:
+    """Claims queued webhook deliveries, streams media to MinIO, and reconciles generation_jobs."""
+    processed = 0
+    while True:
+        with conn.transaction():
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                      w.id AS event_id, w.remote_request_id, w.gateway_status,
+                      w.payload_json, w.error_message,
+                      j.id AS job_id, j.provider_task_id
+                    FROM studio.webhook_events w
+                    LEFT JOIN studio.generation_jobs j
+                      ON split_part(j.provider_task_id, '|', 7) = w.remote_request_id
+                     AND j.status IN ('queued', 'running')
+                    WHERE w.status = 'pending'
+                    ORDER BY w.received_at ASC
+                    LIMIT 1
+                    FOR UPDATE OF w SKIP LOCKED
+                    """
+                )
+                row = cur.fetchone()
+                if not row:
+                    break
+                cur.execute("UPDATE studio.webhook_events SET status = 'processing' WHERE id = %s", (row["event_id"],))
+
+        err_text: str | None = None
+        try:
+            if row["job_id"] is None or not row["provider_task_id"]:
+                logger.info(
+                    "Webhook %s had no active matching job (already finalized or unknown).",
+                    row["remote_request_id"],
+                )
+            elif row["gateway_status"] != "OK":
+                repo.record_job_failed(str(row["job_id"]), row["error_message"] or "Webhook ERROR")
+            else:
+                handle = TaskHandle.decode(row["provider_task_id"])
+                payload = row["payload_json"]
+                if payload is None:
+                    result = provider.poll_until_done(row["provider_task_id"], interval_sec=5)
+                else:
+                    mapped = _default_status_mapper({"status": "completed", **payload})
+                    result = provider.persist_completed_status(handle, mapped)
+                repo.record_job_completed(str(row["job_id"]), result)
+        except Exception as exc:
+            err_text = str(exc)[:1000]
+            logger.exception("Failed ingesting webhook event %s", row["event_id"])
+        finally:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE studio.webhook_events
+                        SET status = %s, error_message = COALESCE(%s, error_message), processed_at = now()
+                        WHERE id = %s
+                        """,
+                        ("failed" if err_text else "done", err_text, row["event_id"]),
+                    )
+            processed += 1
+    return processed
 

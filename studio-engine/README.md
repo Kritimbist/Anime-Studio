@@ -56,3 +56,4 @@ Runs on `http://127.0.0.1:8000` (never executes FFmpeg or holds Kling API keys; 
 pytest -v -m "not db"
 TEST_DATABASE_URL="postgresql://studio:studio_dev_password@127.0.0.1:5432/anime_studio_test" pytest -v
 ```
+

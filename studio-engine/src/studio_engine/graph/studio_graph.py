@@ -61,6 +61,7 @@ def build_cut_graph(
     critic_fn: Callable[..., dict[str, Any]],
     post_process_fn: Callable[..., dict[str, Any]],
     *,
+    render_2d_fn: Callable[..., dict[str, Any]] | None = None,
     auto_retry_draft: bool = False,
 ) -> StateGraph:
     """
@@ -339,17 +340,51 @@ def build_cut_graph(
             "extracted_last_frame_s3": out["last_frame_s3_key"],
         }
 
+    def render_2d_motion(state: CutState) -> dict[str, Any]:
+        if render_2d_fn is None:
+            raise RuntimeError("render_2d_fn is required for still_ken_burns / parallax_2_5d cuts")
+        spec = state["shot_spec"]
+        routing = spec.get("routing", {})
+        render_mode = routing.get("render_mode", "still_ken_burns")
+        motion_cfg = routing.get("motion_2d") or {}
+        repo.set_cut_status(state["cut_id"], "post_process")
+        out = render_2d_fn(
+            render_mode=render_mode,
+            start_frame_s3=state["start_frame_s3"],
+            duration_sec=float(spec["duration_sec"]),
+            motion_cfg=motion_cfg,
+            project_id=state["project_id"],
+            project_slug=state["project_slug"],
+            episode_slug=state["episode_slug"],
+            cut_code_key=state["cut_code_key"],
+        )
+        repo.set_cut_status(
+            state["cut_id"],
+            "approved",
+            composited_asset_id=out["composited_asset_id"],
+            extracted_last_frame=out["last_frame_asset_id"],
+        )
+        return {
+            "composited_s3_key": out["composited_s3_key"],
+            "extracted_last_frame_s3": out["last_frame_s3_key"],
+        }
+
     def escalate_human(state: CutState) -> dict[str, Any]:
         repo.set_cut_status(state["cut_id"], "needs_human_fix")
         return {}
 
     # ---------------- Routers ----------------
     def route_after_kf_gate(state: CutState) -> str:
+        decision = state["human_decision"]
+        if decision == "approve":
+            render_mode = state["shot_spec"].get("routing", {}).get("render_mode", "kling_video")
+            if render_mode in {"still_ken_burns", "parallax_2_5d"} and render_2d_fn is not None:
+                return "render_2d_motion"
+            return "generate_draft_480p"
         return {
-            "approve": "generate_draft_480p",
             "regen_keyframe": "generate_keyframes",
             "abort": "escalate_human",
-        }[state["human_decision"]]
+        }[decision]
 
     def route_after_draft_gen(state: CutState) -> str:
         return "escalate_human" if state.get("preflight_status") == "budget_exceeded" else "critic_eval_draft"
@@ -395,6 +430,7 @@ def build_cut_graph(
         ("preflight_final_upgrade", preflight_final_upgrade),
         ("generate_final_1080p", generate_final_1080p),
         ("post_process_cut", post_process_cut),
+        ("render_2d_motion", render_2d_motion),
         ("escalate_human", escalate_human),
     ]:
         builder.add_node(name, fn)
@@ -410,6 +446,7 @@ def build_cut_graph(
     builder.add_conditional_edges("preflight_final_upgrade", route_after_preflight)
     builder.add_edge("generate_final_1080p", "post_process_cut")
     builder.add_edge("post_process_cut", END)
+    builder.add_edge("render_2d_motion", END)
     builder.add_edge("escalate_human", END)
 
     return builder

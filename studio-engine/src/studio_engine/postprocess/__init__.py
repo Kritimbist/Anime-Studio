@@ -8,6 +8,7 @@ from .assemble_episode import (
     stage_and_verify_cuts,
     tc_to_frames,
 )
+from .render_2d_motion import render_parallax_2_5d, render_still_ken_burns
 from .worker import (
     build_audio_filter_pass2,
     build_scale_filter,
@@ -37,6 +38,8 @@ __all__ = [
     "parse_target_size",
     "probe_media",
     "render_episode_master",
+    "render_parallax_2_5d",
+    "render_still_ken_burns",
     "sha256_file",
     "stage_and_verify_cuts",
     "tc_to_frames",

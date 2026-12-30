@@ -265,9 +265,15 @@ def build_audio_filter_pass2(
 # ---------------------------------------------------------------------
 # Exact Last-Frame Extraction & Critic Frame Sampling
 # ---------------------------------------------------------------------
-def extract_exact_last_frame(video_path: Path, output_png: Path) -> int:
-    info = probe_media(video_path, count_frames=True)
-    total_frames = info["nb_read_frames"]
+def extract_exact_last_frame(
+    video_path: Path,
+    output_png: Path,
+    *,
+    total_frames: int | None = None,
+) -> int:
+    if total_frames is None:
+        info = probe_media(video_path, count_frames=True)
+        total_frames = info["nb_read_frames"]
     if not total_frames or total_frames < 1:
         raise RuntimeError(f"Unable to determine decoded frame count for {video_path}")
 

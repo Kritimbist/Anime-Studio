@@ -15,6 +15,7 @@ def test_api_main_routes_registered() -> None:
     assert "/api/episodes/{episode_id}/cuts" in paths
     assert "/api/cuts/{cut_id}" in paths
     assert "/api/cuts/{cut_id}/resume" in paths
+    assert "/api/webhooks/fal" in paths
 
 
 def test_api_main_rejects_disallowed_gate_decision() -> None:

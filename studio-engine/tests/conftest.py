@@ -16,6 +16,7 @@ MIGRATION_FILES = [
     "001_studio_schema.sql",
     "002_dispatcher_migration.sql",
     "003_assembly_migration.sql",
+    "004_webhook_migration.sql",
 ]
 
 
@@ -198,6 +199,7 @@ def clean_db(pg_schema_ready: str) -> str:
             cur.execute(
                 """
                 TRUNCATE TABLE
+                  studio.webhook_events,
                   studio.cut_resume_commands,
                   studio.cut_reviews,
                   studio.generation_jobs,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +23,8 @@ class RoutingConfig(BaseModel):
     final_resolution: Literal["1080p", "720p"] = "1080p"
     use_end_frame: bool = True
     precision_mode: bool = False
+    render_mode: Literal["kling_video", "still_ken_burns", "parallax_2_5d"] = "kling_video"
+    motion_2d: dict[str, Any] | None = None
 
 
 class CharacterRef(BaseModel):

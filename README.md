@@ -85,3 +85,4 @@ TEST_DATABASE_URL="postgresql://studio:studio_dev_password@127.0.0.1:5432/anime_
 3. **`ui-build`**: installs and builds `studio-engine/ui/` (`tsc --noEmit && vite build`).
 
 See [`studio-engine/README.md`](studio-engine/README.md) for detailed database, API, CLI, and gateway configuration docs.
+

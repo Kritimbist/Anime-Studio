@@ -11,11 +11,14 @@ import psycopg
 
 from studio_engine.config import Settings
 from studio_engine.critic.gemini import GeminiVisionCritic, MockCritic
+from studio_engine.db_pools import create_studio_pools
 from studio_engine.dispatcher import CutDispatcher
+from studio_engine.postprocess.render_2d_motion import render_parallax_2_5d, render_still_ken_burns
 from studio_engine.postprocess.worker import make_post_process_fn
 from studio_engine.providers.kling import (
     KlingVideoProvider,
     ProviderConfig,
+    ingest_pending_webhook_events,
     make_draft_expiry_lookup,
     query_expiring_drafts,
     recover_in_flight_jobs,
@@ -93,11 +96,20 @@ def main() -> None:
                         row["provider_draft_id"],
                         row["draft_expires_at"],
                     )
+                ingest_pending_webhook_events(
+                    conn, provider, PostgresStudioRepo(conn, s3_bucket=store.bucket)
+                )
                 recover_in_flight_jobs(conn, provider)
                 time.sleep(watchdog_sec)
             return
 
-    # Worker mode: run durable SKIP LOCKED CutDispatcher
+    # Worker mode: run durable pooled SKIP LOCKED CutDispatcher
+    pools = create_studio_pools(
+        studio_db_uri=studio_db_uri,
+        langgraph_db_uri=langgraph_db_uri,
+        studio_max=max(4, max_workers + 2),
+        lg_max=max(4, max_workers + 2),
+    )
     critic_fn = (
         MockCritic()
         if cfg.backend == "mock" or not settings.gemini_api_key
@@ -106,23 +118,61 @@ def main() -> None:
 
     class _ConnAssetRegistrar:
         def register_asset(self, **kwargs):
-            with psycopg.connect(studio_db_uri, autocommit=False) as reg_conn:
+            with pools.studio_pool.connection() as reg_conn:
                 return PostgresStudioRepo(reg_conn, s3_bucket=store.bucket).register_asset(**kwargs)
 
+    registrar = _ConnAssetRegistrar()
     post_process_fn = make_post_process_fn(
         store=store,
-        registrar=_ConnAssetRegistrar(),
+        registrar=registrar,
         lut_resolver=_resolve_lut,
         x264_threads=settings.x264_threads,
     )
 
+    def _render_2d_fn(
+        *,
+        render_mode: str,
+        start_frame_s3: str,
+        duration_sec: float,
+        motion_cfg: dict,
+        project_id: str,
+        project_slug: str,
+        episode_slug: str,
+        cut_code_key: str,
+    ) -> dict:
+        if render_mode == "parallax_2_5d":
+            return render_parallax_2_5d(
+                layers=motion_cfg.get("layers") or [],
+                duration_sec=duration_sec,
+                motion_cfg=motion_cfg,
+                project_id=project_id,
+                project_slug=project_slug,
+                episode_slug=episode_slug,
+                cut_code_key=cut_code_key,
+                store=store,
+                registrar=registrar,
+                x264_threads=settings.x264_threads,
+            )
+        return render_still_ken_burns(
+            image_s3_key=start_frame_s3,
+            duration_sec=duration_sec,
+            motion_cfg=motion_cfg,
+            project_id=project_id,
+            project_slug=project_slug,
+            episode_slug=episode_slug,
+            cut_code_key=cut_code_key,
+            store=store,
+            registrar=registrar,
+            x264_threads=settings.x264_threads,
+        )
+
     logger.info("Worker online (backend=%s, bucket=%s).", cfg.backend, store.bucket)
     _DISPATCHER = CutDispatcher(
-        studio_db_uri=studio_db_uri,
-        langgraph_db_uri=langgraph_db_uri,
+        pools=pools,
         repo_factory=lambda conn: PostgresStudioRepo(conn, s3_bucket=store.bucket),
         critic_fn=critic_fn,
         post_process_fn=post_process_fn,
+        render_2d_fn=_render_2d_fn,
         max_workers=max_workers,
         poll_interval_sec=poll_sec,
         auto_retry_draft=settings.auto_retry_draft,

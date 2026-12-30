@@ -10,10 +10,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from studio_engine.config import Settings
+from studio_engine.db_pools import StudioPools
 from studio_engine.graph.studio_graph import build_cut_graph, run_or_resume_cut
 from studio_engine.providers.kling import (
     KlingVideoProvider,
     ProviderConfig,
+    ingest_pending_webhook_events,
     make_draft_expiry_lookup,
 )
 from studio_engine.repo.base import StudioRepo
@@ -70,21 +72,30 @@ class CutDispatcher:
     def __init__(
         self,
         *,
-        studio_db_uri: str,
-        langgraph_db_uri: str,
+        pools: StudioPools | None = None,
+        studio_db_uri: str | None = None,
+        langgraph_db_uri: str | None = None,
         repo_factory: Callable[[Any], Any],
         critic_fn: Callable[..., dict[str, Any]],
         post_process_fn: Callable[..., dict[str, Any]],
+        render_2d_fn: Callable[..., dict[str, Any]] | None = None,
         max_workers: int = 4,
         lease_minutes: int = 30,
         poll_interval_sec: int = 5,
         auto_retry_draft: bool | None = None,
     ) -> None:
+        self.pools = pools
         self.studio_db_uri = studio_db_uri
         self.langgraph_db_uri = langgraph_db_uri
+        self._checkpointer = None
+        if pools is not None:
+            from langgraph.checkpoint.postgres import PostgresSaver
+
+            self._checkpointer = PostgresSaver(pools.langgraph_pool)
         self.repo_factory = repo_factory
         self.critic_fn = critic_fn
         self.post_process_fn = post_process_fn
+        self.render_2d_fn = render_2d_fn
         self.max_workers = max_workers
         self.lease_ttl = timedelta(minutes=lease_minutes)
         self.poll_interval_sec = poll_interval_sec
@@ -97,6 +108,14 @@ class CutDispatcher:
         self._active_lock = threading.Lock()
         self._active_futures: set[Future[None]] = set()
         self._stop_event = threading.Event()
+
+    def _borrow_studio_conn(self):
+        if self.pools is not None:
+            return self.pools.studio_pool.connection()
+        import psycopg
+
+        assert self.studio_db_uri is not None
+        return psycopg.connect(self.studio_db_uri, autocommit=False)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -257,25 +276,33 @@ class CutDispatcher:
             repo,
             self.critic_fn,
             self.post_process_fn,
+            render_2d_fn=self.render_2d_fn,
             auto_retry_draft=self.auto_retry_draft,
         ).compile(checkpointer=checkpointer)
 
     def _run_new_cut(self, claim: dict[str, Any]) -> None:
-        import psycopg
-        from langgraph.checkpoint.postgres import PostgresSaver
-
         cut_id = claim["cut_id"]
         thread_id = claim["langgraph_thread_id"]
         logger.info("Starting cut %s (thread=%s, continuity=%s)", cut_id, thread_id, claim["continuity"])
-        with psycopg.connect(self.studio_db_uri, autocommit=False) as studio_conn:
+        with self._borrow_studio_conn() as studio_conn:
             failed = False
             try:
-                with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
-                    graph = self._build_runtime(studio_conn, checkpointer)
+                if self._checkpointer is not None:
+                    graph = self._build_runtime(studio_conn, self._checkpointer)
                     graph.invoke(
                         {"project_slug": claim["project_slug"], "cut_id": str(cut_id)},
                         config={"configurable": {"thread_id": thread_id}},
                     )
+                else:
+                    from langgraph.checkpoint.postgres import PostgresSaver
+
+                    assert self.langgraph_db_uri is not None
+                    with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
+                        graph = self._build_runtime(studio_conn, checkpointer)
+                        graph.invoke(
+                            {"project_slug": claim["project_slug"], "cut_id": str(cut_id)},
+                            config={"configurable": {"thread_id": thread_id}},
+                        )
             except Exception:
                 failed = True
                 logger.exception("Unhandled error starting cut %s", cut_id)
@@ -283,8 +310,6 @@ class CutDispatcher:
                 self._release_lease(studio_conn, cut_id, failed=failed)
 
     def _run_resume_cut(self, claim: dict[str, Any]) -> None:
-        import psycopg
-        from langgraph.checkpoint.postgres import PostgresSaver
         from langgraph.types import Command
 
         cmd_id = claim["cmd_id"]
@@ -295,12 +320,12 @@ class CutDispatcher:
             "Resuming cut %s gate=%s decision=%s reviewer=%s",
             cut_id, expected_gate, claim["decision"], claim["reviewer_id"],
         )
-        with psycopg.connect(self.studio_db_uri, autocommit=False) as studio_conn:
+        with self._borrow_studio_conn() as studio_conn:
             failed = False
             err_msg: str | None = None
             try:
-                with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
-                    graph = self._build_runtime(studio_conn, checkpointer)
+                def _invoke(cp: Any) -> None:
+                    graph = self._build_runtime(studio_conn, cp)
                     config = {"configurable": {"thread_id": thread_id}}
                     snapshot = graph.get_state(config)
                     pending_gates = [
@@ -319,6 +344,15 @@ class CutDispatcher:
                         "reviewer_id": claim["reviewer_id"],
                     }
                     graph.invoke(Command(resume=resume_payload), config=config)
+
+                if self._checkpointer is not None:
+                    _invoke(self._checkpointer)
+                else:
+                    from langgraph.checkpoint.postgres import PostgresSaver
+
+                    assert self.langgraph_db_uri is not None
+                    with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
+                        _invoke(checkpointer)
             except Exception as exc:
                 failed = True
                 err_msg = str(exc)[:1000]
@@ -340,14 +374,26 @@ class CutDispatcher:
     # Main Loop (Plugs into worker_main.py)
     # ------------------------------------------------------------------
     def tick(self) -> int:
-        import psycopg
-
         dispatched = 0
         slots = self._free_slots()
         if slots == 0:
             return 0
 
-        with psycopg.connect(self.studio_db_uri, autocommit=False) as conn:
+        with self._borrow_studio_conn() as conn:
+            # Pass 0: Ingest any verified fal.ai webhooks stored in studio.webhook_events
+            if self.pools is not None:
+                try:
+                    cfg = ProviderConfig.from_env()
+                    store = S3AssetClient.from_env()
+                    provider = KlingVideoProvider(
+                        cfg=cfg,
+                        store=store,
+                        draft_expiry_lookup=make_draft_expiry_lookup(conn),
+                    )
+                    ingest_pending_webhook_events(conn, provider, self.repo_factory(conn))
+                except Exception:
+                    logger.debug("Skipping webhook ingest pass in tick", exc_info=True)
+
             # Pass 1: Drain queued director approvals / retries first
             while slots > 0:
                 resume_claim = self._claim_next_resume(conn)
@@ -369,10 +415,14 @@ class CutDispatcher:
         return dispatched
 
     def run_forever(self) -> None:
-        from langgraph.checkpoint.postgres import PostgresSaver
+        if self._checkpointer is not None:
+            self._checkpointer.setup()
+        else:
+            from langgraph.checkpoint.postgres import PostgresSaver
 
-        with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
-            checkpointer.setup()
+            assert self.langgraph_db_uri is not None
+            with PostgresSaver.from_conn_string(self.langgraph_db_uri) as checkpointer:
+                checkpointer.setup()
 
         logger.info("Dispatcher %s online (max_workers=%d)", self.worker_id, self.max_workers)
         try:
@@ -385,3 +435,5 @@ class CutDispatcher:
         finally:
             logger.info("Shutting down dispatcher executor; waiting for active renders...")
             self._executor.shutdown(wait=True)
+            if self.pools is not None:
+                self.pools.close()
