@@ -5,10 +5,12 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -20,7 +22,7 @@ from studio_engine.routers import (
     projects_script_router,
     storyboard_jobs_router,
 )
-from studio_engine.storage.store import S3AssetClient
+from studio_engine.storage.store import LocalFsObjectStore, S3AssetClient
 
 logger = logging.getLogger("studio.api")
 
@@ -69,14 +71,21 @@ async def lifespan(app: FastAPI):
     noop = lambda *_args, **_kwargs: None  # noqa: E731
     app.state.pools = pools
     app.state.ro_graph = build_cut_graph(noop, noop, noop, noop).compile(checkpointer=checkpointer)
-    app.state.store = S3AssetClient(
-        bucket=os.environ["S3_BUCKET"],
-        endpoint_url=os.environ["S3_ENDPOINT_URL"],
-        access_key=os.environ["S3_ACCESS_KEY"],
-        secret_key=os.environ["S3_SECRET_KEY"],
-        region=os.getenv("S3_REGION", "us-east-1"),
-        public_endpoint_url=os.getenv("S3_PUBLIC_ENDPOINT_URL") or "http://localhost:9000",
-    )
+    if os.getenv("STORAGE_MODE", "s3").strip().lower() == "local":
+        app.state.store = LocalFsObjectStore(
+            Path(os.getenv("LOCAL_STORAGE_DIR", "./local_store")),
+            bucket=os.getenv("S3_BUCKET", "anime-studio"),
+            public_base_url=os.getenv("LOCAL_MEDIA_BASE_URL", "http://localhost:8000/api/local-media"),
+        )
+    else:
+        app.state.store = S3AssetClient(
+            bucket=os.environ["S3_BUCKET"],
+            endpoint_url=os.environ["S3_ENDPOINT_URL"],
+            access_key=os.environ["S3_ACCESS_KEY"],
+            secret_key=os.environ["S3_SECRET_KEY"],
+            region=os.getenv("S3_REGION", "us-east-1"),
+            public_endpoint_url=os.getenv("S3_PUBLIC_ENDPOINT_URL") or "http://localhost:9000",
+        )
     app.state.fal_jwks = FalJwksCache()
     logger.info("API pools and compiled read-only LangGraph cache initialized.")
     try:
@@ -139,6 +148,20 @@ def health(request: Request) -> dict[str, str]:
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
     return {"status": "ok"}
+
+
+@app.get("/api/local-media/{s3_key:path}")
+def serve_local_media(s3_key: str, request: Request) -> FileResponse:
+    store = request.app.state.store
+    if not isinstance(store, LocalFsObjectStore):
+        raise HTTPException(status_code=404, detail="Local media serving is disabled.")
+    try:
+        path = store._resolve(s3_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found.")
+    return FileResponse(path)
 
 
 @app.get("/api/projects")

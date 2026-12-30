@@ -15,9 +15,17 @@ class ObjectStore(Protocol):
 class LocalFsObjectStore:
     """Path-traversal-safe local disk ObjectStore fallback for dev and tests."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        bucket: str = "anime-studio",
+        public_base_url: str | None = None,
+    ) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.bucket = bucket
+        self.public_base_url = public_base_url.rstrip("/") if public_base_url else None
 
     def _resolve(self, s3_key: str) -> Path:
         clean = s3_key.lstrip("/")
@@ -28,6 +36,8 @@ class LocalFsObjectStore:
 
     def presign_get_url(self, s3_key: str, expires_in: int = 3600) -> str:
         _ = expires_in
+        if self.public_base_url:
+            return f"{self.public_base_url}/{s3_key.lstrip('/')}"
         return self._resolve(s3_key).as_uri()
 
     def upload_bytes(self, data: bytes, s3_key: str, content_type: str) -> str:

@@ -26,7 +26,7 @@ from studio_engine.providers.kling import (
     recover_in_flight_jobs,
 )
 from studio_engine.repo.postgres import PostgresStudioRepo
-from studio_engine.storage.store import S3AssetClient
+from studio_engine.storage.store import LocalFsObjectStore, S3AssetClient
 from studio_engine.ui_jobs import UiJobRunner
 
 logging.basicConfig(
@@ -76,7 +76,11 @@ def main() -> None:
     max_workers = int(os.getenv("MAX_PARALLEL_CUTS", "4"))
 
     cfg = ProviderConfig.from_env()
-    store = S3AssetClient.from_env()
+    store = (
+        LocalFsObjectStore(settings.local_storage_dir, bucket=settings.s3_bucket)
+        if settings.storage_mode == "local"
+        else S3AssetClient.from_env()
+    )
 
     with psycopg.connect(studio_db_uri, autocommit=False) as conn:
         provider = KlingVideoProvider(
