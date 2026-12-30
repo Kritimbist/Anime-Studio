@@ -1,11 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import DirectorReviewApp from "./DirectorReviewApp";
+import App from "./App";
 import "./index.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <DirectorReviewApp />
+    <App />
   </React.StrictMode>
 );
-

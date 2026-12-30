@@ -9,8 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.109.0",
+    "lucide-react": "^1.97.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
@@ -22,4 +25,3 @@
     "vite": "^6.1.0"
   }
 }
-

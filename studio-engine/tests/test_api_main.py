@@ -8,7 +8,7 @@ from studio_engine.api_main import _compute_hours_left, app
 
 
 def test_api_main_routes_registered() -> None:
-    paths = {route.path for route in app.routes}
+    paths = set(app.openapi()["paths"].keys())
     assert "/api/health" in paths
     assert "/api/projects" in paths
     assert "/api/projects/{project_slug}/episodes" in paths
@@ -16,6 +16,13 @@ def test_api_main_routes_registered() -> None:
     assert "/api/cuts/{cut_id}" in paths
     assert "/api/cuts/{cut_id}/resume" in paths
     assert "/api/webhooks/fal" in paths
+    # Verify Studio OS routers are mounted
+    assert "/api/system/status" in paths
+    assert "/api/projects/{project_slug}/documents" in paths
+    assert "/api/projects/{project_slug}/bible" in paths
+    assert "/api/projects/{project_slug}/settei" in paths
+    assert "/api/episodes/{episode_id}/launch" in paths
+    assert "/api/episodes/{episode_id}/assemble" in paths
 
 
 def test_api_main_rejects_disallowed_gate_decision() -> None:

@@ -17,6 +17,7 @@ MIGRATION_FILES = [
     "002_dispatcher_migration.sql",
     "003_assembly_migration.sql",
     "004_webhook_migration.sql",
+    "005_ui_ingest_migration.sql",
 ]
 
 

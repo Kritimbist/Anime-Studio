@@ -138,23 +138,50 @@ const SEVERITY_STYLES: Record<string, string> = {
   info: "bg-zinc-700 text-zinc-300 border-zinc-600",
 };
 
-export default function DirectorReviewApp() {
+export interface DirectorReviewAppProps {
+  embeddedProjectSlug?: string | null;
+  embeddedEpisodeId?: string | null;
+  embeddedReviewerId?: string;
+  onOpenLightbox?: (url: string, caption: string) => void;
+}
+
+export default function DirectorReviewApp({
+  embeddedProjectSlug,
+  embeddedEpisodeId,
+  embeddedReviewerId,
+  onOpenLightbox,
+}: DirectorReviewAppProps = {}) {
+  const isEmbedded = embeddedProjectSlug !== undefined || embeddedEpisodeId !== undefined;
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [selectedSlug, setSelectedSlug] = useState<string>("");
+  const [selectedSlug, setSelectedSlug] = useState<string>(embeddedProjectSlug ?? "");
   const [episodes, setEpisodes] = useState<EpisodeSummary[]>([]);
-  const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>("");
+  const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>(embeddedEpisodeId ?? "");
   const [cuts, setCuts] = useState<CutListItem[]>([]);
   const [filterMode, setFilterMode] = useState<"all" | "review" | "blocked" | "approved">("all");
   const [selectedCutId, setSelectedCutId] = useState<string>("");
   const [detail, setDetail] = useState<CutDetail | null>(null);
 
-  const [reviewerId, setReviewerId] = useState<string>("director_01");
+  const [reviewerId, setReviewerId] = useState<string>(embeddedReviewerId ?? "director_01");
   const [promptDelta, setPromptDelta] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // Prevents background 5s polls from overwriting unsaved prompt edits
   const lastSyncedCutIdRef = useRef<string>("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const approveBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (embeddedProjectSlug !== undefined) setSelectedSlug(embeddedProjectSlug ?? "");
+  }, [embeddedProjectSlug]);
+
+  useEffect(() => {
+    if (embeddedEpisodeId !== undefined) setSelectedEpisodeId(embeddedEpisodeId ?? "");
+  }, [embeddedEpisodeId]);
+
+  useEffect(() => {
+    if (embeddedReviewerId !== undefined) setReviewerId(embeddedReviewerId || "director_01");
+  }, [embeddedReviewerId]);
 
   const fetchProjects = useCallback(async () => {
     const res = await fetch(`${API_BASE}/api/projects`);
@@ -285,8 +312,34 @@ export default function DirectorReviewApp() {
   const driftExceeded = driftScore !== null && driftScore > maxDrift;
   const decisionLocked = Boolean(detail?.pending_command) || !detail?.active_gate || submitting;
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === " ") {
+        const v = videoRef.current;
+        if (v) {
+          e.preventDefault();
+          if (v.paused) void v.play();
+          else v.pause();
+        }
+      } else if (e.key === "j" || e.key === "J") {
+        const idx = visibleCuts.findIndex((c) => c.id === selectedCutId);
+        if (idx >= 0 && idx < visibleCuts.length - 1) setSelectedCutId(visibleCuts[idx + 1].id);
+      } else if (e.key === "k" || e.key === "K") {
+        const idx = visibleCuts.findIndex((c) => c.id === selectedCutId);
+        if (idx > 0) setSelectedCutId(visibleCuts[idx - 1].id);
+      } else if (e.key === "a" || e.key === "A") {
+        approveBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visibleCuts, selectedCutId]);
+
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans">
+    <div className={`${isEmbedded ? "h-[calc(100vh-105px)]" : "min-h-screen"} bg-zinc-950 text-zinc-100 flex flex-col font-sans`}>
+      {!isEmbedded && (
       <header className="border-b border-zinc-800 bg-zinc-900/90 px-4 py-3 flex flex-wrap items-center gap-4">
         <div className="font-semibold tracking-tight text-zinc-50">
           Anime Studio <span className="text-zinc-400 font-normal">/ Director Gate</span>
@@ -345,6 +398,7 @@ export default function DirectorReviewApp() {
           </div>
         )}
       </header>
+      )}
 
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0">
         <aside className="lg:col-span-3 border-r border-zinc-800 flex flex-col min-h-0">
@@ -465,6 +519,7 @@ export default function DirectorReviewApp() {
                     {detail.media_urls.composited_video ? "Composited Master" : "480p Draft Preview"}
                   </div>
                   <video
+                    ref={videoRef}
                     key={detail.media_urls.composited_video || detail.media_urls.draft_video}
                     src={detail.media_urls.composited_video || detail.media_urls.draft_video || undefined}
                     controls
@@ -476,15 +531,16 @@ export default function DirectorReviewApp() {
               )}
 
               <div className="grid grid-cols-2 gap-3">
-                <MediaCard label="Start Keyframe" url={detail.media_urls.start_frame} />
-                <MediaCard label="End Keyframe" url={detail.media_urls.end_frame} />
+                <MediaCard label="Start Keyframe" url={detail.media_urls.start_frame} onZoom={onOpenLightbox} />
+                <MediaCard label="End Keyframe" url={detail.media_urls.end_frame} onZoom={onOpenLightbox} />
                 {detail.media_urls.prev_last_frame && (
                   <MediaCard
                     label={`Prev Last Frame (${detail.prev_cut_code ?? "upstream"})`}
                     url={detail.media_urls.prev_last_frame}
+                    onZoom={onOpenLightbox}
                   />
                 )}
-                <MediaCard label="Project Style Plate" url={detail.media_urls.style_plate} />
+                <MediaCard label="Project Style Plate" url={detail.media_urls.style_plate} onZoom={onOpenLightbox} />
               </div>
             </>
           )}
@@ -550,9 +606,20 @@ export default function DirectorReviewApp() {
                               {sev}
                             </span>
                             {item.timestamp_sec !== null && item.timestamp_sec !== undefined && (
-                              <span className="font-mono text-[10px] text-zinc-400">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const v = videoRef.current;
+                                  if (v && item.timestamp_sec !== null && item.timestamp_sec !== undefined) {
+                                    v.currentTime = item.timestamp_sec;
+                                    void v.play();
+                                  }
+                                }}
+                                title="Seek video to timestamp"
+                                className="font-mono text-[10px] text-indigo-300 hover:underline"
+                              >
                                 t={item.timestamp_sec}s
-                              </span>
+                              </button>
                             )}
                             {item.origin && (
                               <span className="text-[10px] text-zinc-500">{item.origin}</span>
@@ -612,9 +679,10 @@ export default function DirectorReviewApp() {
                 <div className="grid grid-cols-1 gap-2">
                   {detail.allowed_decisions.includes("approve") && (
                     <button
+                      ref={approveBtnRef}
                       disabled={decisionLocked}
                       onClick={() => void submitDecision("approve")}
-                      className="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-sm font-medium text-white transition"
+                      className="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-sm font-medium text-white transition focus:ring-2 focus:ring-emerald-300"
                     >
                       {detail.active_gate === "keyframe_gate"
                         ? "Approve Keyframes -> Generate 480p Draft"
@@ -688,7 +756,15 @@ export default function DirectorReviewApp() {
   );
 }
 
-function MediaCard({ label, url }: { label: string; url: string | null }) {
+function MediaCard({
+  label,
+  url,
+  onZoom,
+}: {
+  label: string;
+  url: string | null;
+  onZoom?: (url: string, caption: string) => void;
+}) {
   return (
     <div className="space-y-1">
       <div className="text-[11px] text-zinc-400 truncate">{label}</div>
@@ -696,7 +772,10 @@ function MediaCard({ label, url }: { label: string; url: string | null }) {
         <img
           src={url}
           alt={label}
-          className="w-full aspect-video object-cover rounded border border-zinc-800 bg-zinc-900"
+          onClick={() => onZoom?.(url, label)}
+          className={`w-full aspect-video object-cover rounded border border-zinc-800 bg-zinc-900 ${
+            onZoom ? "cursor-zoom-in hover:border-indigo-500/60" : ""
+          }`}
         />
       ) : (
         <div className="w-full aspect-video rounded border border-dashed border-zinc-800 bg-zinc-900/40 flex items-center justify-center text-[11px] text-zinc-600">

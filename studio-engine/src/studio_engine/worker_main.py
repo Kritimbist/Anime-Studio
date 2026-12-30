@@ -4,6 +4,7 @@ import argparse
 import logging
 import os
 import signal
+import threading
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from studio_engine.config import Settings
 from studio_engine.critic.gemini import GeminiVisionCritic, MockCritic
 from studio_engine.db_pools import create_studio_pools
 from studio_engine.dispatcher import CutDispatcher
+from studio_engine.llm.providers import build_script_llm
 from studio_engine.postprocess.render_2d_motion import render_parallax_2_5d, render_still_ken_burns
 from studio_engine.postprocess.worker import make_post_process_fn
 from studio_engine.providers.kling import (
@@ -25,6 +27,7 @@ from studio_engine.providers.kling import (
 )
 from studio_engine.repo.postgres import PostgresStudioRepo
 from studio_engine.storage.store import S3AssetClient
+from studio_engine.ui_jobs import UiJobRunner
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -34,6 +37,7 @@ logger = logging.getLogger("studio.worker")
 
 _STOP = False
 _DISPATCHER: CutDispatcher | None = None
+_UI_RUNNER: UiJobRunner | None = None
 
 
 def _handle_stop(signum: int, _frame) -> None:
@@ -42,6 +46,8 @@ def _handle_stop(signum: int, _frame) -> None:
     _STOP = True
     if _DISPATCHER is not None:
         _DISPATCHER.stop()
+    if _UI_RUNNER is not None:
+        _UI_RUNNER.stop()
 
 
 def _resolve_lut(lut_preset: str | None) -> Path | None:
@@ -52,7 +58,7 @@ def _resolve_lut(lut_preset: str | None) -> Path | None:
 
 
 def main() -> None:
-    global _DISPATCHER
+    global _DISPATCHER, _UI_RUNNER
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["worker", "watchdog"], default="worker")
@@ -166,7 +172,20 @@ def main() -> None:
             x264_threads=settings.x264_threads,
         )
 
-    logger.info("Worker online (backend=%s, bucket=%s).", cfg.backend, store.bucket)
+    logger.info("Worker online (backend=%s, llm=%s, bucket=%s).", cfg.backend, settings.llm_provider, store.bucket)
+    ui_provider = KlingVideoProvider(cfg=cfg, store=store)
+    _UI_RUNNER = UiJobRunner(
+        studio_pool=pools.studio_pool,
+        studio_db_uri=studio_db_uri,
+        store=store,
+        provider=ui_provider,
+        llm=build_script_llm(settings),
+        settings=settings,
+        poll_interval_sec=min(2.0, float(poll_sec)),
+    )
+    ui_thread = threading.Thread(target=_UI_RUNNER.run_forever, name="ui-job-runner", daemon=True)
+    ui_thread.start()
+
     _DISPATCHER = CutDispatcher(
         pools=pools,
         repo_factory=lambda conn: PostgresStudioRepo(conn, s3_bucket=store.bucket),
@@ -177,7 +196,11 @@ def main() -> None:
         poll_interval_sec=poll_sec,
         auto_retry_draft=settings.auto_retry_draft,
     )
-    _DISPATCHER.run_forever()
+    try:
+        _DISPATCHER.run_forever()
+    finally:
+        _UI_RUNNER.stop()
+        ui_thread.join(timeout=5.0)
 
 
 if __name__ == "__main__":

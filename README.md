@@ -1,6 +1,6 @@
 # Anime Studio
 
-An AI-native, multi-project anime production studio combining **deterministic Antigravity department skills** with **`studio-engine`**, a reusable Python 3.12 backend (PostgreSQL 16 composite scoping, LangGraph per-cut state machine, Kling provider adapter, deterministic FFmpeg post-processor & multi-cut episode assembler, Continuity Critic, FastAPI review API, and a React + Tailwind Director Gate UI).
+An AI-native, multi-project anime production studio combining **deterministic Antigravity department skills** with **`studio-engine`**, a reusable Python 3.12 backend (PostgreSQL 16 composite scoping, LangGraph per-cut state machine, Kling provider adapter, `.docx`/`.md`/`.txt` script ingestion, multi-provider Text-LLM adapters, deterministic FFmpeg post-processor & multi-cut episode assembler, Continuity Critic, modular FastAPI API), and **Studio OS** — a zero-CLI, 6-stage React 19 + TanStack Query + Zustand + Tailwind v4 web workspace (`ProjectsHub` → `1. Script & Story` → `2. Bible & Settei` → `3. Storyboard (E-konte)` → `4. Production Board` → `5. Director Gate` → `6. Audio & Master`).
 
 ## Architecture Overview
 
@@ -26,12 +26,12 @@ An AI-native, multi-project anime production studio combining **deterministic An
 │   ├── anime-postproduction/              # Editing & Compositing (Satsuei / MAPPA Polish)
 │   └── token-efficient-coding/
 ├── .github/workflows/ci.yml               # GitHub Actions: pytest (FFmpeg + Postgres 16), Compose, UI build
-└── studio-engine/                         # Reusable Python engine, Docker Compose stack & Director UI
-    ├── db/migrations/                     # 001 studio schema, 002 dispatcher leases/resumes, 003 assembly enums
+└── studio-engine/                         # Reusable Python engine, Docker Compose stack & Studio OS UI
+    ├── db/migrations/                     # 001 studio schema, 002 dispatcher, 003 assembly, 004 webhooks, 005 UI/ingest
     ├── examples/                          # e_konte.json & audio_plan.json reference contracts
-    ├── src/studio_engine/                 # Core package (schemas, storage, repo, providers, critic, graph, API, CLI)
-    ├── tests/                             # Unit, FFmpeg cadence/determinism, DFT ducking, and Postgres DB tests
-    ├── ui/                                # Vite + React 19 + TypeScript + Tailwind v4 Director Review UI
+    ├── src/studio_engine/                 # Core package (schemas, storage, repo, providers, ingest, llm, routers, ui_jobs, critic, graph, API, CLI)
+    ├── tests/                             # Unit, API route, FFmpeg cadence/determinism, DFT ducking, and Postgres DB tests
+    ├── ui/                                # Studio OS: Vite + React 19 + TanStack Query + Zustand + Tailwind v4 web workspace
     ├── Dockerfile
     ├── docker-compose.yml
     └── README.md
@@ -49,13 +49,15 @@ docker compose up -d --build
 
 Services started: `postgres` (`127.0.0.1:5432`), `minio` (`127.0.0.1:9000` / console `:9001`), `minio-init`, `worker`, `watchdog`, and `api` (`127.0.0.1:8000`).
 
-### 2. Director Review UI
+### 2. Studio OS Web UI (`studio-engine/ui`)
 
 ```bash
 cd studio-engine/ui
 npm install
 VITE_API_BASE_URL=http://localhost:8000 npm run dev
 ```
+
+Covers the full 6-stage zero-CLI flow (`ProjectsHub` → `1. Script & Story` → `2. Bible & Settei` → `3. Storyboard (E-konte)` → `4. Production Board` → `5. Director Gate` → `6. Audio & Master`) with a persistent `MOCK MODE ($0)` badge, cost-confirm buttons, background-paused 5s polling, and form-dirty protection.
 
 ### 3. Local CLI & Tests
 

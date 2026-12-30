@@ -21,7 +21,7 @@ DRIFT_QUANT = Decimal("0.001")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 VALID_CUT_STATUSES = frozenset({
-    "pending", "keyframe_gen", "keyframe_review", "draft_gen",
+    "draft", "pending", "keyframe_gen", "keyframe_review", "draft_gen",
     "critic_eval", "draft_review", "final_gen", "post_process",
     "approved", "needs_human_fix", "expired_draft",
 })

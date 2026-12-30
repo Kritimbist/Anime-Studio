@@ -14,6 +14,12 @@ from starlette.concurrency import run_in_threadpool
 
 from studio_engine.db_pools import create_studio_pools
 from studio_engine.fal_webhook import FalJwksCache, verify_fal_webhook_headers
+from studio_engine.routers import (
+    audio_master_router,
+    bible_settei_router,
+    projects_script_router,
+    storyboard_jobs_router,
+)
 from studio_engine.storage.store import S3AssetClient
 
 logger = logging.getLogger("studio.api")
@@ -88,6 +94,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(projects_script_router)
+app.include_router(bible_settei_router)
+app.include_router(storyboard_jobs_router)
+app.include_router(audio_master_router)
 
 
 def _presign_optional(store: S3AssetClient, s3_key: str | None) -> str | None:
@@ -135,21 +145,32 @@ def health(request: Request) -> dict[str, str]:
 def list_projects(request: Request) -> list[dict[str, Any]]:
     from psycopg.rows import dict_row
 
+    store = request.app.state.store
     with request.app.state.pools.studio_pool.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
                 """
                 SELECT
-                  p.id, p.slug, p.title, p.target_aspect_ratio, p.default_video_provider,
+                  p.id, p.slug, p.title, p.target_aspect_ratio, p.target_fps,
+                  p.default_video_provider,
+                  p.default_ep_budget_usd::float AS default_ep_budget_usd,
+                  p.updated_at,
                   b.version AS active_bible_version,
-                  (SELECT count(*) FROM studio.episodes e WHERE e.project_id = p.id) AS episode_count
+                  a_sp.s3_key AS style_plate_key,
+                  (SELECT count(*) FROM studio.episodes e WHERE e.project_id = p.id) AS episode_count,
+                  COALESCE((SELECT sum(e.spent_usd)::float FROM studio.episodes e WHERE e.project_id = p.id), 0.0) AS total_spent_usd
                 FROM studio.projects p
                 LEFT JOIN studio.project_bibles b
                   ON b.project_id = p.id AND b.is_active = true
+                LEFT JOIN studio.assets a_sp
+                  ON a_sp.project_id = p.id AND a_sp.id = b.style_plate_asset_id
                 ORDER BY p.created_at DESC
                 """
             )
-            return list(cur.fetchall())
+            rows = [dict(r) for r in cur.fetchall()]
+            for r in rows:
+                r["style_plate_url"] = _presign_optional(store, r.pop("style_plate_key", None))
+            return rows
 
 
 @app.get("/api/projects/{project_slug}/episodes")
@@ -226,13 +247,18 @@ def list_episode_cuts(
                   c.draft_attempts, c.max_draft_attempts,
                   (c.shot_spec_json->>'duration_sec')::float AS duration_sec,
                   c.shot_spec_json->>'shot_category' AS shot_category,
+                  COALESCE(c.shot_spec_json->'routing'->>'render_mode', 'kling_video') AS render_mode,
                   COALESCE((c.shot_spec_json->'qa_checklist'->>'max_drift_score')::float, 0.25) AS max_drift_score,
+                  c.shot_spec_json,
+                  a_start.s3_key AS start_frame_key,
+                  a_end.s3_key AS end_frame_key,
                   COALESCE(cl.lane_root_id, c.id) AS lane_root_id,
                   COALESCE(cl.lane_depth, 0) AS lane_depth,
                   COALESCE(cl.lane_path, c.scene_code || '-' || c.cut_code) AS lane_path,
                   prev.scene_code || '-' || prev.cut_code AS prev_cut_code,
                   prev.status AS prev_cut_status,
                   CASE
+                    WHEN c.status = 'draft' THEN 'draft'
                     WHEN c.status IN ('keyframe_review', 'draft_review') THEN 'awaiting_review'
                     WHEN c.status = 'approved' THEN 'approved'
                     WHEN c.status IN ('needs_human_fix', 'expired_draft') THEN 'error'
@@ -251,6 +277,8 @@ def list_episode_cuts(
                 FROM studio.cuts c
                 LEFT JOIN cut_lanes cl ON cl.id = c.id
                 LEFT JOIN studio.cuts prev ON prev.project_id = c.project_id AND prev.id = c.prev_cut_id
+                LEFT JOIN studio.assets a_start ON a_start.id = c.start_frame_asset_id
+                LEFT JOIN studio.assets a_end ON a_end.id = c.end_frame_asset_id
                 LEFT JOIN LATERAL (
                   SELECT drift_score, decision
                   FROM studio.cut_reviews
@@ -267,9 +295,12 @@ def list_episode_cuts(
                 """,
                 (episode_id, episode_id, episode_id, status_filter, status_filter),
             )
-            rows = list(cur.fetchall())
+            store = request.app.state.store
+            rows = [dict(r) for r in cur.fetchall()]
             for r in rows:
                 r["draft_hours_left"] = _compute_hours_left(r.get("draft_expires_at"))
+                r["start_frame_url"] = _presign_optional(store, r.pop("start_frame_key", None))
+                r["end_frame_url"] = _presign_optional(store, r.pop("end_frame_key", None))
             return rows
 
 

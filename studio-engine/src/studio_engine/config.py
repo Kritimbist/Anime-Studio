@@ -25,12 +25,20 @@ class Settings:
     fal_api_key: str | None
     gemini_api_key: str | None
     gemini_critic_model: str
+    llm_provider: str
+    gemini_text_model: str
+    openai_api_key: str | None
+    openai_model: str
+    anthropic_api_key: str | None
+    anthropic_model: str
     auto_retry_draft: bool
     default_target_lufs: float
     x264_threads: int
 
     @classmethod
     def from_env(cls) -> Settings:
+        provider_backend = os.getenv("PROVIDER_BACKEND", "mock").strip().lower()
+        default_llm = "mock" if provider_backend == "mock" else "gemini"
         return cls(
             studio_db_uri=os.getenv(
                 "STUDIO_DB_URI",
@@ -51,6 +59,12 @@ class Settings:
             fal_api_key=os.getenv("FAL_KEY") or None,
             gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
             gemini_critic_model=os.getenv("GEMINI_CRITIC_MODEL", "gemini-2.5-flash"),
+            llm_provider=os.getenv("LLM_PROVIDER", default_llm).strip().lower(),
+            gemini_text_model=os.getenv("GEMINI_TEXT_MODEL", "gemini-2.5-flash"),
+            openai_api_key=os.getenv("OPENAI_API_KEY") or None,
+            openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            anthropic_api_key=os.getenv("ANTHROPIC_API_KEY") or None,
+            anthropic_model=os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"),
             # Strict kling-credit-guard default: 0 automatic paid video re-rolls
             auto_retry_draft=_env_bool("AUTO_RETRY_DRAFT", False),
             default_target_lufs=float(os.getenv("DEFAULT_TARGET_LUFS", "-14.0")),
