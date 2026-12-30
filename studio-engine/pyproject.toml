@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studio-engine"
+version = "0.1.0"
+description = "Reusable AI-native Anime Studio engine (PostgreSQL composite scoping, dual-model ShotSpec, LangGraph cut state machine, FFmpeg post-processor, Continuity Critic)"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "langgraph>=0.2.50",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "psycopg[binary]>=3.2",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "boto3>=1.35",
+    "google-genai>=1.0",
+    "jsonschema>=4.23",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+]
+
+[project.scripts]
+studio-engine = "studio_engine.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: fast pure-Python tests (critic policy, mock Kling transport, validators)",
+    "ffmpeg: requires local ffmpeg and ffprobe binaries",
+    "db: requires PostgreSQL 16 via TEST_DATABASE_URL",
+    "smoke: end-to-end multi-cut pipeline and determinism checks",
+]
+

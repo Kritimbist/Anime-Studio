@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+test-results.xml
+
+# Node / Director Review UI
+studio-engine/ui/node_modules/
+studio-engine/ui/dist/
+
+# Environment & secrets
+.env
+studio-engine/.env
+*.local
+
+# Local runtime / generated media
+studio-engine/local_store/
+projects/*/renders/*.mp4
+projects/*/episodes/*/drafts_480p/*.mp4
+projects/*/episodes/*/finals_1080p/*.mp4
+
+# OS / Editor
+.DS_Store
+Thumbs.db

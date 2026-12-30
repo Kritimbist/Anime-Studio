@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0.0",
+  "project_slug": "rainy_rooftop_drama",
+  "episode_slug": "ep01",
+  "mix_settings": {
+    "target_lufs": -16.0,
+    "target_tp": -1.5,
+    "target_lra": 11.0,
+    "duck_threshold": 0.03,
+    "duck_ratio": 6.0,
+    "duck_attack_ms": 25.0,
+    "duck_release_ms": 350.0,
+    "duck_knee": 4.0,
+    "boundary_fade_ms": 8.0,
+    "record_tc_start": "01:00:00:00"
+  },
+  "bgm_stems": [
+    {
+      "cue_id": "solo_piano_dusk_low",
+      "s3_key": "projects/rainy_rooftop_drama/audio/bgm/solo_piano_dusk_low.wav",
+      "start_cut": "S02-C014",
+      "end_cut": "S02-C014",
+      "start_offset_sec": 0.0,
+      "end_pad_sec": 0.0,
+      "gain_db": -10.0,
+      "fade_in_sec": 0.8,
+      "fade_out_sec": 1.2,
+      "loop": true
+    },
+    {
+      "cue_id": "string_ostinato_chase_in",
+      "s3_key": "projects/rainy_rooftop_drama/audio/bgm/string_ostinato_chase_in.wav",
+      "start_cut": "S02-C015",
+      "end_cut": "S02-C015",
+      "start_offset_sec": 1.8,
+      "end_pad_sec": 0.0,
+      "gain_db": -6.0,
+      "fade_in_sec": 0.4,
+      "fade_out_sec": 1.5,
+      "loop": false
+    }
+  ],
+  "dialogue_stems": [
+    {
+      "stem_id": "CHR01_S02C014_L1",
+      "speaker_code": "CHR-01",
+      "s3_key": "projects/rainy_rooftop_drama/episodes/ep01/dialogue/CHR01_S02C014_L1.wav",
+      "anchor_cut": "S02-C014",
+      "offset_sec": 4.5,
+      "gain_db": 0.0
+    }
+  ]
+}
+

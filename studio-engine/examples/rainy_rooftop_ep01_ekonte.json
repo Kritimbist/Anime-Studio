@@ -1,0 +1,194 @@
+{
+  "schema_version": "1.0.0",
+  "project_slug": "rainy_rooftop_drama",
+  "episode_slug": "ep01",
+  "bible_version": 2,
+  "cuts": [
+    {
+      "scene_code": "S02",
+      "cut_code": "C014",
+      "seq_order": 14,
+      "shot_category": "dialogue",
+      "duration_sec": 10,
+      "continuity": {
+        "mode": "independent",
+        "depends_on_cut": null,
+        "inherit_last_frame_as_start": false
+      },
+      "routing": {
+        "primary_model": "kling_4_5_preview",
+        "fallback_model": "kling_4_0",
+        "fallback_triggers": ["multi_char_occlusion", "repeated_hand_prop_drift"],
+        "draft_resolution": "480p",
+        "final_resolution": "1080p",
+        "use_end_frame": true,
+        "precision_mode": false
+      },
+      "references": {
+        "style_plate_key": "projects/rainy_rooftop_drama/bible/style_plate_v2.png",
+        "palette_mood": "overcast_blue_dusk",
+        "bg_plate_code": "ENV-02",
+        "characters": [
+          {
+            "entity_code": "CHR-01",
+            "slot": "@2",
+            "view_hint": "three_quarter",
+            "anchor_phrases": [
+              "charcoal wool blazer with torn left cuff",
+              "matte silver ear stud on right ear"
+            ]
+          }
+        ],
+        "props": [
+          {
+            "entity_code": "PRP-04",
+            "slot": "@3",
+            "anchor_phrases": [
+              "rusted brass pocket watch with cracked glass"
+            ]
+          }
+        ]
+      },
+      "keyframes": {
+        "aspect_ratio": "16:9",
+        "resolution": "2K",
+        "start_prompt": "Follow @1 line weight and flat two-tone cel shading against painterly overcast rooftop background @ENV-02. Medium shot of @2 wearing charcoal wool blazer with torn left cuff and matte silver ear stud on right ear, standing near chain-link fence at dusk holding closed rusted brass pocket watch with cracked glass (@3) in right hand. Light mist, cool slate shadows, single warm stairwell rim light from left.",
+        "end_prompt": "Exact camera lock from start frame. @2 has lifted head slightly toward camera, brow tense, fingers tightening around the opened rusted brass pocket watch with cracked glass (@3) catching the warm stairwell rim light. Maintain identical wet pavement reflections and background skyline."
+      },
+      "kling_4_5_prompt_blocks": {
+        "medium_and_visual_rules": "2D Japanese TV anime aesthetic, clean crisp ink outlines, flat graphic cel shading on characters against painterly textured overcast dusk background. Subtle anime halation on stairwell lamp, no 3D CGI sheen or photorealistic skin pores.",
+        "subject_and_prop_anchors": "Youth wearing charcoal wool blazer with torn left cuff, matte silver ear stud on right ear, holding rusted brass pocket watch with cracked glass.",
+        "start_to_end_motion_and_camera": "Locked tripod medium shot with very slight breathing zoom-in (under 3 percent). Raindrops streak past foreground and ripple on wet concrete. Hair tips sway slightly in wind; character snaps watch lid open at 4.0s and raises eyes toward camera.",
+        "cut_timing_and_shot_order": "0.0-3.5s: character gazes down at closed watch in silence. 3.5-4.5s: thumb presses latch, lid clicks open. 4.5-9.0s: delivers quiet line while lifting gaze. 9.0-10.0s: holds still breathing pose matching end frame.",
+        "audio_dialogue_music_foley": "[Dialogue][CHR-01, quiet baritone, restrained]: \"We are six minutes past the window.\" [Music]: low solo piano chord dips -6 dB under voice. [Foley]: steady rooftop drizzle, distant muffled city traffic, sharp metallic pocket-watch snap at 4.0s."
+      },
+      "audio_and_dialogue": {
+        "replace_audio_stem": false,
+        "lines": [
+          {
+            "speaker_code": "CHR-01",
+            "start_sec": 4.5,
+            "end_sec": 8.6,
+            "text": "We are six minutes past the window.",
+            "emotion": "restrained_tension"
+          }
+        ],
+        "bgm_cue": "solo_piano_dusk_low",
+        "foley_cues": ["rooftop_rain_loop", "watch_latch_click_4.0s"]
+      },
+      "post_process": {
+        "target_size": "1920x1080",
+        "scale_mode": "lanczos_crop_or_pad",
+        "container_fps": 24,
+        "decimate_fps": 8,
+        "hold_pattern": "on_threes",
+        "target_lufs": -16.0,
+        "lut_preset": "dusk_cool_slate_v1",
+        "vfx_overlays": ["rain_foreground_soft", "subtle_film_grain_2pct"]
+      },
+      "qa_checklist": {
+        "sample_timestamps_sec": [1.5, 4.2, 7.5, 9.6],
+        "required_anchors": [
+          "torn left cuff",
+          "silver ear stud",
+          "brass pocket watch"
+        ],
+        "max_drift_score": 0.25,
+        "forbidden_artifacts": [
+          "extra fingers on watch hand",
+          "photorealistic rain splashes",
+          "missing ear stud on right ear"
+        ]
+      }
+    },
+    {
+      "scene_code": "S02",
+      "cut_code": "C015",
+      "seq_order": 15,
+      "shot_category": "action",
+      "duration_sec": 12,
+      "continuity": {
+        "mode": "match_last_frame",
+        "depends_on_cut": "S02-C014",
+        "inherit_last_frame_as_start": true
+      },
+      "routing": {
+        "primary_model": "kling_4_5_preview",
+        "fallback_model": "kling_4_0",
+        "fallback_triggers": ["severe_limb_smear", "camera_whip_blur_collapse"],
+        "draft_resolution": "480p",
+        "final_resolution": "1080p",
+        "use_end_frame": true,
+        "precision_mode": false
+      },
+      "references": {
+        "style_plate_key": "projects/rainy_rooftop_drama/bible/style_plate_v2.png",
+        "palette_mood": "overcast_blue_dusk_high_contrast",
+        "bg_plate_code": "ENV-02",
+        "characters": [
+          {
+            "entity_code": "CHR-01",
+            "slot": "@2",
+            "view_hint": "side_profile",
+            "anchor_phrases": [
+              "charcoal wool blazer with torn left cuff",
+              "matte silver ear stud on right ear"
+            ]
+          }
+        ],
+        "props": [
+          {
+            "entity_code": "PRP-04",
+            "slot": "@3",
+            "anchor_phrases": [
+              "rusted brass pocket watch with cracked glass"
+            ]
+          }
+        ]
+      },
+      "keyframes": {
+        "aspect_ratio": "16:9",
+        "resolution": "2K",
+        "start_prompt": "Inherited from S02-C014 extracted last frame; no Image 4.0 regen unless drift flagged.",
+        "end_prompt": "Follow @1 line weight and high-contrast cel shading on @ENV-02. Dynamic low-angle wide shot of @2 sliding to a crouch against the stairwell wall, coat flaring sharply, charcoal wool blazer with torn left cuff intact, pocket watch (@3) tucked against chest as a dark rain-soaked puddle splashes across foreground."
+      },
+      "kling_4_5_prompt_blocks": {
+        "medium_and_visual_rules": "Hand-drawn 2D anime action sequence, sharp ink contours, strong directional shadow shapes, flat cel shading against painted wet rooftop background. High-energy anime smear frames permitted on fast pivot.",
+        "subject_and_prop_anchors": "Youth wearing charcoal wool blazer with torn left cuff, matte silver ear stud on right ear, carrying rusted brass pocket watch with cracked glass.",
+        "start_to_end_motion_and_camera": "Sharp whip-pan tracking shot dropping low as character pockets watch, pivots backward, and sprints four paces to crouch behind the concrete stairwell wall. Wet shoe splash bursts sideways on final slide.",
+        "cut_timing_and_shot_order": "0.0-2.0s: sudden head snap right at distant siren tone. 2.0-7.5s: rapid turn and sprint across rooftop puddles with blazer flapping. 7.5-10.5s: low skid-stop into concrete cover. 10.5-12.0s: settles taut against wall matching end frame.",
+        "audio_dialogue_music_foley": "[Dialogue]: none (short sharp exhale at 10.2s). [Music]: tense low string ostinato swells smoothly from 2.0s. [Foley]: heavy wet footsteps splashing concrete, sharp fabric whip, distant echoing siren."
+      },
+      "audio_and_dialogue": {
+        "replace_audio_stem": true,
+        "lines": [],
+        "bgm_cue": "string_ostinato_chase_in",
+        "foley_cues": ["wet_sprint_splashes", "fabric_whip", "distant_siren"]
+      },
+      "post_process": {
+        "target_size": "1920x1080",
+        "scale_mode": "lanczos_crop_or_pad",
+        "container_fps": 24,
+        "decimate_fps": 12,
+        "hold_pattern": "on_twos",
+        "target_lufs": -16.0,
+        "lut_preset": "dusk_cool_slate_v1",
+        "vfx_overlays": ["speed_lines_edge_subtle", "impact_flash_2f_10.2s"]
+      },
+      "qa_checklist": {
+        "sample_timestamps_sec": [1.0, 4.5, 8.5, 11.5],
+        "required_anchors": [
+          "torn left cuff",
+          "consistent stairwell architecture"
+        ],
+        "max_drift_score": 0.30,
+        "forbidden_artifacts": [
+          "teleporting foot position",
+          "extra legs during sprint",
+          "morphing rooftop railing"
+        ]
+      }
+    }
+  ]
+}
+
